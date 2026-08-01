@@ -1,0 +1,43 @@
+spring:
+  datasource:
+    url: jdbc:mysql://localhost/training_db
+    username: training_db
+    password: kaos6991
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: none
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+        format_sql: true
+
+  batch:
+    jdbc:
+      initialize-schema: always
+    job:
+      enabled: true
+  main:
+    banner-mode: off
+    log-startup-info: false
+
+logging:
+  level:
+    # 全体はエラー以上に抑制し、バッチ処理に関するパッケージのみ出力する
+    root: ERROR
+    com.training.batch: INFO
+    org.springframework.batch: INFO
+    # フレームワークやDBドライバの冗長なログを抑制
+    org.springframework: ERROR
+    org.hibernate: ERROR
+    com.zaxxer.hikari: ERROR
+    org.springframework.data: ERROR
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} - %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
+  file:
+    name: logs/batch.log
+    max-size: 10MB
+    max-history: 30
