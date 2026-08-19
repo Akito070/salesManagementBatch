@@ -64,9 +64,8 @@ public class OrderProcessingTasklet implements Tasklet {
         try {
             // PROCESSING 状態のステータス情報を取得する
             Optional<Status> processingStatus = statusRepository.findByStatusCode("PROCESSING");
-
             if (processingStatus.isEmpty()) {
-                log.error("M_STATUS テーブルに PROCESSING ステータスが存在しません");
+                log.error("ステータス情報に PROCESSING ステータスが存在しません");
                 message.append("PROCESSING status not found");
                 saveBatchHistory(startTime, "ERROR", totalCount, successCount, errorCount, message.toString());
                 return RepeatStatus.FINISHED;
@@ -78,43 +77,16 @@ public class OrderProcessingTasklet implements Tasklet {
 
             do {
                 Pageable pageable = PageRequest.of(pageNum, BATCH_SIZE);
+                // PROCESSING 状態の注文をページ単位で取得する
                 orders = orderRepository.findByStatus(processingStatus.get().getStatusCode(), pageable);
 
-                // 1件ずつ注文を処理し、成功/失敗をカウントする
                 for (Order order : orders.getContent()) {
                     totalCount++;
-
-                    try {
-                        // 支払情報が存在し、妥当かどうかを確認する
-                        if (!orderProcessingService.validatePaymentInfo(order)) {
-                            errorCount++;
-                            orderProcessingService.updateOrderStatus(order, "ERROR");
-                            orderProcessingService.recordErrorLog(order, BATCH_NAME, "PAY001",
-                                    "Payment information not found", "ERROR");
-                            continue;
-                        }
-
-                        // 出荷情報が存在し、妥当かどうかを確認する
-                        if (!orderProcessingService.validateShipmentInfo(order)) {
-                            errorCount++;
-                            orderProcessingService.updateOrderStatus(order, "ERROR");
-                            orderProcessingService.recordErrorLog(order, BATCH_NAME, "SHIP001",
-                                    "Shipment information not found", "ERROR");
-                            continue;
-                        }
-
-                        // 正常に処理できた場合は完了ステータスへ更新する
-                        orderProcessingService.updateOrderStatus(order, "COMPLETE");
+                    // 支払・出荷確認する。
+                    if (orderProcessingService.processOrder(order)) {
                         successCount++;
-                        log.info("注文処理が成功しました。ORDER_ID: {}", order.getOrderId());
-
-                    } catch (Exception e) {
+                    } else {
                         errorCount++;
-                        log.error("注文処理中にエラーが発生しました。ORDER_ID: {}, エラー: {}", order.getOrderId(),
-                                e.getMessage());
-                        orderProcessingService.updateOrderStatus(order, "ERROR");
-                        orderProcessingService.recordErrorLog(order, BATCH_NAME, "ERROR",
-                                e.getMessage(), "ERROR");
                     }
                 }
 
@@ -124,6 +96,7 @@ public class OrderProcessingTasklet implements Tasklet {
             String result = (errorCount == 0) ? "SUCCESS" : "PARTIAL_ERROR";
             message.append(String.format("Total: %d, Success: %d, Error: %d", totalCount, successCount, errorCount));
 
+            // バッチ履歴を保存
             saveBatchHistory(startTime, result, totalCount, successCount, errorCount, message.toString());
             log.info("=== 注文バッチ 完了 ===");
 

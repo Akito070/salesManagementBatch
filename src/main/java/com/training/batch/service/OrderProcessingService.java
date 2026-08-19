@@ -36,6 +36,39 @@ public class OrderProcessingService {
     private final StatusRepository statusRepository;
 
     /**
+     * 1件の注文を処理する。
+     * 支払・出荷情報を検証し、成功時は COMPLETE、失敗時は ERROR として更新する。
+     *
+     * @param order 対象注文
+     * @return 正常処理した場合 true
+     */
+    @Transactional
+    public boolean processOrder(Order order) {
+        try {
+            if (!validatePaymentInfo(order)) {
+                updateOrderStatus(order, "ERROR");
+                recordErrorLog(order, "OrderBatch", "PAY001", "Payment information not found", "ERROR");
+                return false;
+            }
+
+            if (!validateShipmentInfo(order)) {
+                updateOrderStatus(order, "ERROR");
+                recordErrorLog(order, "OrderBatch", "SHIP001", "Shipment information not found", "ERROR");
+                return false;
+            }
+
+            updateOrderStatus(order, "COMPLETE");
+            log.info("注文処理が成功しました。ORDER_ID: {}", order.getOrderId());
+            return true;
+        } catch (Exception e) {
+            log.error("注文処理中にエラーが発生しました。ORDER_ID: {}, エラー: {}", order.getOrderId(), e.getMessage());
+            updateOrderStatus(order, "ERROR");
+            recordErrorLog(order, "OrderBatch", "ERROR", e.getMessage(), "ERROR");
+            return false;
+        }
+    }
+
+    /**
      * 指定された注文に対して支払情報が有効かを検証する。
      *
      * @param order 対象注文
