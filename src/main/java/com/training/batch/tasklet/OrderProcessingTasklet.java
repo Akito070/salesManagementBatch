@@ -13,6 +13,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.training.batch.constant.OrderProcessingConstants;
 import com.training.batch.model.entity.BatchHistory;
 import com.training.batch.model.entity.Order;
 import com.training.batch.model.entity.Status;
@@ -63,11 +64,12 @@ public class OrderProcessingTasklet implements Tasklet {
 
         try {
             // PROCESSING 状態のステータス情報を取得する
-            Optional<Status> processingStatus = statusRepository.findByStatusCode("PROCESSING");
+            Optional<Status> processingStatus = statusRepository
+                    .findByStatusCode(OrderProcessingConstants.StatusCode.PROCESSING);
             if (processingStatus.isEmpty()) {
                 log.error("ステータス情報に PROCESSING ステータスが存在しません");
-                message.append("PROCESSING status not found");
-                saveBatchHistory(startTime, "ERROR", totalCount, successCount, errorCount, message.toString());
+                saveBatchHistory(startTime, OrderProcessingConstants.BatchResult.ERROR,
+                        totalCount, successCount, errorCount, message.toString());
                 return RepeatStatus.FINISHED;
             }
 
@@ -93,7 +95,8 @@ public class OrderProcessingTasklet implements Tasklet {
                 pageNum++;
             } while (orders.hasNext());
 
-            String result = (errorCount == 0) ? "SUCCESS" : "PARTIAL_ERROR";
+            String result = (errorCount == 0) ? OrderProcessingConstants.BatchResult.SUCCESS
+                    : OrderProcessingConstants.BatchResult.PARTIAL_ERROR;
             message.append(String.format("Total: %d, Success: %d, Error: %d", totalCount, successCount, errorCount));
 
             // バッチ履歴を保存
@@ -105,7 +108,8 @@ public class OrderProcessingTasklet implements Tasklet {
         } catch (Exception e) {
             log.error("注文バッチで致命的なエラーが発生しました", e);
             message.append("Fatal error: ").append(e.getMessage());
-            saveBatchHistory(startTime, "ERROR", totalCount, successCount, errorCount, message.toString());
+            saveBatchHistory(startTime, OrderProcessingConstants.BatchResult.FATAL_ERROR, totalCount, successCount,
+                    errorCount, message.toString());
             throw e;
         }
     }
