@@ -13,7 +13,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.training.batch.constant.OrderLogMessages;
 import com.training.batch.constant.OrderProcessingConstants;
+import com.training.batch.constant.OrderStatusCode;
 import com.training.batch.model.entity.BatchHistory;
 import com.training.batch.model.entity.Order;
 import com.training.batch.model.entity.Status;
@@ -54,7 +56,7 @@ public class OrderProcessingTasklet implements Tasklet {
     @Override
     @Transactional
     public RepeatStatus execute(StepContribution contribution, ChunkContext chunkContext) throws Exception {
-        log.info("=== 注文バッチ 開始 ===");
+        log.info(OrderLogMessages.BATCH_START);
 
         LocalDateTime startTime = LocalDateTime.now();
         int totalCount = 0;
@@ -64,12 +66,11 @@ public class OrderProcessingTasklet implements Tasklet {
 
         try {
             // PROCESSING 状態のステータス情報を取得する
-            Optional<Status> processingStatus = statusRepository
-                    .findByStatusCode(OrderProcessingConstants.StatusCode.PROCESSING);
+            Optional<Status> processingStatus = statusRepository.findByStatusCode(OrderStatusCode.PROCESSING);
             if (processingStatus.isEmpty()) {
-                log.error("ステータス情報に PROCESSING ステータスが存在しません");
-                saveBatchHistory(startTime, OrderProcessingConstants.BatchResult.ERROR,
-                        totalCount, successCount, errorCount, message.toString());
+                log.error(OrderLogMessages.STATUS_NOT_FOUND, OrderStatusCode.PROCESSING);
+                saveBatchHistory(startTime, OrderStatusCode.ERROR, totalCount, successCount, errorCount,
+                        message.toString());
                 return RepeatStatus.FINISHED;
             }
 
@@ -101,15 +102,15 @@ public class OrderProcessingTasklet implements Tasklet {
 
             // バッチ履歴を保存
             saveBatchHistory(startTime, result, totalCount, successCount, errorCount, message.toString());
-            log.info("=== 注文バッチ 完了 ===");
+            log.info(OrderLogMessages.BATCH_END);
 
             return RepeatStatus.FINISHED;
 
         } catch (Exception e) {
-            log.error("注文バッチで致命的なエラーが発生しました", e);
+            log.error(OrderLogMessages.BATCH_ERROR, e);
             message.append("Fatal error: ").append(e.getMessage());
-            saveBatchHistory(startTime, OrderProcessingConstants.BatchResult.FATAL_ERROR, totalCount, successCount,
-                    errorCount, message.toString());
+            saveBatchHistory(startTime, OrderStatusCode.ERROR, totalCount, successCount, errorCount,
+                    message.toString());
             throw e;
         }
     }
@@ -140,6 +141,7 @@ public class OrderProcessingTasklet implements Tasklet {
                 .build();
 
         batchHistoryRepository.save(history);
-        log.info("バッチ履歴を保存しました。結果: {}", result);
+        log.info(OrderLogMessages.BATCH_HISTORY_SAVED, BATCH_NAME, result, totalCount, successCount, errorCount,
+                message);
     }
 }

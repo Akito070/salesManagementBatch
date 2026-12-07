@@ -6,7 +6,9 @@ import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.training.batch.constant.OrderLogMessages;
 import com.training.batch.constant.OrderProcessingConstants;
+import com.training.batch.constant.OrderStatusCode;
 import com.training.batch.model.entity.ErrorLog;
 import com.training.batch.model.entity.Order;
 import com.training.batch.model.entity.Payment;
@@ -17,6 +19,10 @@ import com.training.batch.repository.OrderRepository;
 import com.training.batch.repository.PaymentRepository;
 import com.training.batch.repository.ShipmentRepository;
 import com.training.batch.repository.StatusRepository;
+import com.training.batch.validation.PaymentValidationError;
+import com.training.batch.validation.ShipmentValidationError;
+import com.training.batch.validation.ValidationIssue;
+import com.training.batch.validation.ValidationResult;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,43 +41,47 @@ public class OrderProcessingService {
     private final ShipmentRepository shipmentRepository;
     private final ErrorLogRepository errorLogRepository;
     private final StatusRepository statusRepository;
+    private static final String BATCH_NAME = "OrderBatch";
 
     /**
      * 1件の注文を処理する。
      * 支払・出荷情報を検証し、成功時は COMPLETE、失敗時は ERROR として更新する。
      *
      * @param order 対象注文
-     * @return 正常処理した場合 true
+     * @return 処理が成功した場合は true、失敗した場合は false
      */
     @Transactional
     public boolean processOrder(Order order) {
         try {
-            // 支払情報が有効かを確認
-            if (!validatePaymentInfo(order)) {
-                updateOrderStatus(order, OrderProcessingConstants.StatusCode.ERROR);
-                recordErrorLog(order, "OrderBatch", OrderProcessingConstants.ErrorCode.PAY001,
-                        "支払情報が存在しません", OrderProcessingConstants.BatchResult.ERROR);
+            // 支払情報の検証を行い、結果に応じてステータス更新とエラーログ記録を行う
+            ValidationResult paymentResult = validatePaymentInfo(order);
+            if (paymentResult.hasErrors()) {
+                updateOrderStatus(order, OrderStatusCode.ERROR);
+                for (ValidationIssue issue : paymentResult.getIssues()) {
+                    recordErrorLog(order, BATCH_NAME, issue.errorCode(), issue.errorMessage(),
+                            issue.severity().name());
+                }
                 return false;
             }
 
-            // 出荷情報が有効かを確認
-            if (!validateShipmentInfo(order)) {
-                updateOrderStatus(order, OrderProcessingConstants.StatusCode.ERROR);
-                recordErrorLog(order, "OrderBatch", OrderProcessingConstants.ErrorCode.SHIP001,
-                        "出荷情報が存在しません", OrderProcessingConstants.BatchResult.ERROR);
+            // 出荷情報の検証を行い、結果に応じてステータス更新とエラーログ記録を行う
+            ValidationResult shipmentResult = validateShipmentInfo(order);
+            if (shipmentResult.hasErrors()) {
+                updateOrderStatus(order, OrderStatusCode.ERROR);
+                for (ValidationIssue issue : shipmentResult.getIssues()) {
+                    recordErrorLog(order, BATCH_NAME, issue.errorCode(), issue.errorMessage(),
+                            issue.severity().name());
+                }
                 return false;
             }
 
-            // 支払・出荷情報が有効な場合、注文ステータスを完了に更新
-            updateOrderStatus(order, OrderProcessingConstants.StatusCode.COMPLETE);
-            log.info("注文処理が成功しました。注文ID: {}", order.getOrderId());
+            updateOrderStatus(order, OrderStatusCode.COMPLETE);
+            log.info(OrderLogMessages.ORDER_PROCESSING_SUCCESS, order.getOrderId());
             return true;
         } catch (Exception e) {
-            // 例外発生時は注文ステータスを ERROR に更新し、エラーログを記録
-            log.error("注文処理中にエラーが発生しました。注文ID: {}, エラー: {}", order.getOrderId(), e.getMessage());
-            updateOrderStatus(order, OrderProcessingConstants.StatusCode.ERROR);
-            recordErrorLog(order, "OrderBatch", OrderProcessingConstants.ErrorCode.GENERIC_ERROR, e.getMessage(),
-                    OrderProcessingConstants.BatchResult.FATAL_ERROR);
+            log.error(OrderLogMessages.ORDER_PROCESSING_ERROR, order.getOrderId(), e.getMessage());
+            updateOrderStatus(order, OrderStatusCode.ERROR);
+            recordErrorLog(order, BATCH_NAME, OrderStatusCode.ERROR, e.getMessage(), OrderStatusCode.ERROR);
             return false;
         }
     }
@@ -80,49 +90,48 @@ public class OrderProcessingService {
      * 指定された注文に対して支払情報が有効かを検証する。
      *
      * @param order 対象注文
-     * @return 支払情報が有効な場合 true
+     * @return 支払情報の検証結果
      */
     @Transactional(readOnly = true)
-    public boolean validatePaymentInfo(Order order) {
-        // 注文情報の注文IDをもとに支払情報を取得する
+    public ValidationResult validatePaymentInfo(Order order) {
+
+        // 支払情報を取得する
         Optional<Payment> payment = paymentRepository.findByOrderOrderId(order.getOrderId());
+
+        // 支払情報が存在するか確認
         if (payment.isEmpty()) {
-            log.warn("PAY001: 支払情報が存在しません。注文ID: {}", order.getOrderId());
-            return false;
+            return ValidationResult.failure(PaymentValidationError.PAYMENT_INFO_NOT_FOUND.toIssue());
         }
 
-        // 取得した支払情報を検証する
+        // 支払情報が存在する場合、支払日と支払額の検証を行う
         Payment paymentData = payment.get();
 
         // 支払日が登録されているか確認
         if (paymentData.getPaymentDate() == null) {
-            log.warn("PAY002: 支払日が登録されていません。注文ID: {}", order.getOrderId());
-            return false;
+            return ValidationResult.failure(PaymentValidationError.PAYMENT_DATE_MISSING.toIssue());
         }
 
         // 支払額が0より大きいか確認
         if (paymentData.getPaymentAmount() == null || paymentData.getPaymentAmount() <= 0) {
-            log.warn("PAY003: 支払額が不正です。注文ID: {}, 支払額: {}", order.getOrderId(), paymentData.getPaymentAmount());
-            return false;
+            return ValidationResult.failure(PaymentValidationError.PAYMENT_AMOUNT_INVALID.toIssue());
         }
 
-        return true;
+        return ValidationResult.success();
+
     }
 
     /**
      * 指定された注文に対して出荷情報が有効かを検証する。
      *
      * @param order 対象注文
-     * @return 出荷情報が有効な場合 true
+     * @return 出荷情報の検証結果
      */
     @Transactional(readOnly = true)
-    public boolean validateShipmentInfo(Order order) {
-        // 注文情報の注文IDをもとに出荷情報を取得する
+    public ValidationResult validateShipmentInfo(Order order) {
         Optional<Shipment> shipment = shipmentRepository.findByOrderOrderId(order.getOrderId());
 
         if (shipment.isEmpty()) {
-            log.warn("SHIP001: 送り状情報が存在しません。注文ID: {}", order.getOrderId());
-            return false;
+            return ValidationResult.failure(ShipmentValidationError.SHIPMENT_INFO_NOT_FOUND.toIssue());
         }
 
         // 取得した出荷情報を検証する
@@ -130,17 +139,15 @@ public class OrderProcessingService {
 
         // 追跡番号が設定されているか確認
         if (shipmentData.getTrackingNo() == null || shipmentData.getTrackingNo().isBlank()) {
-            log.warn("SHIP001: 送り状番号が設定されていません。注文ID: {}", order.getOrderId());
-            return false;
+            return ValidationResult.failure(ShipmentValidationError.TRACKING_NO_NOT_FOUND.toIssue());
         }
 
         // 出荷日が登録されているか確認
         if (shipmentData.getShipDate() == null) {
-            log.warn("SHIP002: 出荷日が登録されていません。注文ID: {}", order.getOrderId());
-            return false;
+            return ValidationResult.failure(ShipmentValidationError.SHIPMENT_DATE_MISSING.toIssue());
         }
 
-        return true;
+        return ValidationResult.success();
     }
 
     /**
@@ -155,11 +162,12 @@ public class OrderProcessingService {
         Optional<Status> status = statusRepository.findByStatusCode(statusCode);
         // ステータスマスタが存在する場合、注文情報のステータスを更新する。
         if (status.isPresent()) {
+            // ステータスを更新して保存する
             order.setStatus(statusCode);
             orderRepository.save(order);
-            log.info("注文ステータスを更新しました。注文ID: {}, 新ステータス: {}", order.getOrderId(), statusCode);
+            log.info(OrderLogMessages.ORDER_STATUS_UPDATED, order.getOrderId(), statusCode);
         } else {
-            log.warn("ステータスが見つかりません。ステータスコード: {}", statusCode);
+            log.warn(OrderLogMessages.STATUS_NOT_FOUND, statusCode);
         }
     }
 
@@ -185,8 +193,8 @@ public class OrderProcessingService {
                 .build();
 
         errorLogRepository.save(errorLog);
-        log.error("エラーログを記録しました。注文ID: {}, エラーコード: {}, エラーメッセージ: {}",
-                order.getOrderId(), errorCode, errorMessage);
+        log.error(OrderLogMessages.ERROR_LOG_RECORDING, order.getOrderId(), batchName, errorCode, errorMessage,
+                errorLevel);
     }
 
     /**
@@ -199,7 +207,7 @@ public class OrderProcessingService {
         Optional<Status> processingStatus = statusRepository
                 .findByStatusCode(OrderProcessingConstants.StatusCode.PROCESSING);
         if (processingStatus.isEmpty()) {
-            log.warn("ステータス情報に PROCESSING ステータスが存在しません");
+            log.warn(OrderLogMessages.STATUS_NOT_FOUND, "PROCESSING");
             return false;
         }
 
